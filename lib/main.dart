@@ -355,7 +355,7 @@ class _BroadcastScreenState extends State<BroadcastScreen>
     // ── Real RTMP stream start ────────────────────
     try {
       await _liveController.startStreaming(
-        streamKey: matchId,
+        streamKey: 'match_$matchId',
         url: '$_rtmpBase/',
       );
       // onConnectionSuccess callback above handles state update

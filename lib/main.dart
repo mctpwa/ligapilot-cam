@@ -195,7 +195,10 @@ class _BroadcastScreenState extends State<BroadcastScreen>
       },
     );
 
-    _liveController.initialize().then((_) {
+    _liveController.initialize().timeout(
+      const Duration(seconds: 15),
+      onTimeout: () => throw TimeoutException('Tiempo de espera agotado al iniciar la cámara. Toca Reintentar.'),
+    ).then((_) {
       if (mounted) setState(() => _controllerReady = true);
     }).catchError((e) {
       if (mounted) setState(() => _cameraError = e.toString());
@@ -748,13 +751,13 @@ class _BroadcastScreenState extends State<BroadcastScreen>
                 ? _pulseAnimation
                 : const AlwaysStoppedAnimation(1.0),
             child: GestureDetector(
-              onTap: _controllerReady ? _toggleBroadcast : null,
+              onTap: (_controllerReady && !_isVerifying) ? _toggleBroadcast : null,
               child: Container(
                 width: 140,
                 height: 140,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: !_controllerReady
+                  color: (!_controllerReady || _isVerifying)
                       ? Colors.grey[800]
                       : _isLive
                           ? const Color(0xFFB71C1C)

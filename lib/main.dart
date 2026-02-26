@@ -112,10 +112,9 @@ class _BroadcastScreenState extends State<BroadcastScreen>
     _pulseAnimation = Tween<double>(begin: 1.0, end: 1.08).animate(
       CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
     );
-    _requestPermissionsAndInit();
     _initBattery();
     _initConnectivity();
-    _initLiveController();
+    _requestPermissionsAndThenInit();
   }
 
   @override
@@ -131,8 +130,8 @@ class _BroadcastScreenState extends State<BroadcastScreen>
     super.dispose();
   }
 
-  // ── Permission request ────────────────────────
-  Future<void> _requestPermissionsAndInit() async {
+  // ── Permission request → then init camera ──────
+  Future<void> _requestPermissionsAndThenInit() async {
     final cameraStatus = await Permission.camera.request();
     final micStatus = await Permission.microphone.request();
     if (!mounted) return;
@@ -141,7 +140,9 @@ class _BroadcastScreenState extends State<BroadcastScreen>
         micStatus.isDenied ||
         micStatus.isPermanentlyDenied) {
       setState(() => _permissionDenied = true);
+      return; // Don't init controller without permissions
     }
+    _initLiveController();
   }
 
   // ── ApiVideo Live Stream controller init ──────

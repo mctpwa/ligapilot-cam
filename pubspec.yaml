@@ -1,0 +1,27 @@
+name: ligapilot_cam
+description: "LigaPilot Cam - Professional soccer broadcast app."
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: ^3.5.1
+
+dependencies:
+  apivideo_live_stream: ^1.2.0
+  battery_plus: 6.0.0
+  camera: ^0.11.0+2
+  connectivity_plus: 4.0.0
+  flutter:
+    sdk: flutter
+  google_fonts: ^6.2.1
+  http: ^1.6.0
+  permission_handler: ^12.0.1
+  wakelock_plus: 1.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

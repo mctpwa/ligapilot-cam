@@ -281,7 +281,6 @@ class _BroadcastScreenState extends State<BroadcastScreen>
           return;
         }
         try {
-          // In production: await rtmpPublisher.reconnect();
           final result = await _connectivity.checkConnectivity();
           final hasConn = result != ConnectivityResult.none;
           if (hasConn && mounted) {

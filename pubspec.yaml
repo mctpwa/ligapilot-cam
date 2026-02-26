@@ -9,7 +9,6 @@ environment:
 dependencies:
   apivideo_live_stream: ^1.2.0
   battery_plus: 6.0.0
-  camera: ^0.11.0+2
   connectivity_plus: 4.0.0
   flutter:
     sdk: flutter

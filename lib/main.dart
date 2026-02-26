@@ -200,8 +200,10 @@ class _BroadcastScreenState extends State<BroadcastScreen>
       const Duration(seconds: 15),
       onTimeout: () => throw TimeoutException('Tiempo de espera agotado al iniciar la cámara. Toca Reintentar.'),
     ).then((_) {
+      debugPrint('[LigaPilot] Camera Initialized: TRUE');
       if (mounted) setState(() => _controllerReady = true);
     }).catchError((e) {
+      debugPrint('[LigaPilot] Camera Initialized: FALSE — $e');
       if (mounted) setState(() => _cameraError = e.toString());
     });
   }

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:apivideo_live_stream/apivideo_live_stream.dart';
+import 'package:sensors_plus/sensors_plus.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
@@ -97,6 +99,12 @@ class _BroadcastScreenState extends State<BroadcastScreen>
   bool _isReconnecting = false;
   Timer? _reconnectTimer;
 
+  // ── Spirit Level (accelerometer) ────────────
+  StreamSubscription<AccelerometerEvent>? _accelSub;
+  double _accelX = 0.0; // lateral tilt in landscape
+  double _accelY = 9.8; // gravity axis
+  bool _isLevel = false;
+
   // ── Pulse animation for LIVE button ─────────
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
@@ -114,6 +122,7 @@ class _BroadcastScreenState extends State<BroadcastScreen>
     );
     _initBattery();
     _initConnectivity();
+    _initAccelerometer();
     _requestPermissionsAndThenInit();
   }
 
@@ -125,9 +134,29 @@ class _BroadcastScreenState extends State<BroadcastScreen>
     _batteryStateSub?.cancel();
     _connectivitySub?.cancel();
     _reconnectTimer?.cancel();
+    _accelSub?.cancel();
     if (_controllerReady) _liveController.dispose();
     WakelockPlus.disable();
     super.dispose();
+  }
+
+  // ── Accelerometer → Spirit Level ───────────────
+  void _initAccelerometer() {
+    _accelSub = accelerometerEventStream(samplingPeriod: SensorInterval.uiInterval)
+        .listen((AccelerometerEvent event) {
+      if (!mounted) return;
+      // In landscape mode the lateral tilt is on the X axis.
+      // When perfectly level: x ≈ 0, |y| ≈ 9.8.
+      final tiltX = event.x;
+      final newLevel = tiltX.abs() < 0.8; // within ~5° of level
+      if (newLevel != _isLevel || (event.x - _accelX).abs() > 0.05) {
+        setState(() {
+          _accelX = event.x;
+          _accelY = event.y;
+          _isLevel = newLevel;
+        });
+      }
+    }, onError: (_) {});
   }
 
   // ── Permission request → then init camera ──────
@@ -303,18 +332,28 @@ class _BroadcastScreenState extends State<BroadcastScreen>
     HapticFeedback.heavyImpact();
 
     if (_isStreaming) {
+      // Close stream: stop RTMP and invalidate server token
       try {
         await _liveController.stopStreaming();
-        await WakelockPlus.disable();
-        _reconnectTimer?.cancel();
-        setState(() {
-          _isStreaming = false;
-          _isLive = false;
-          _isReconnecting = false;
-        });
-      } catch (e) {
-        _showError('Error al detener: ${e.toString()}');
-      }
+      } catch (_) {}
+      try {
+        final matchId = _matchIdController.text.trim();
+        if (matchId.isNotEmpty) {
+          await http.post(
+            Uri.parse('https://ligapilot.com/stream_token.php'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'action': 'close', 'match_id': int.parse(matchId), 'auth_token': 'ligapilot_cam_app'}),
+          ).timeout(const Duration(seconds: 5));
+          debugPrint('[LigaPilot] Token invalidado en servidor');
+        }
+      } catch (_) {}
+      await WakelockPlus.disable();
+      _reconnectTimer?.cancel();
+      setState(() {
+        _isStreaming = false;
+        _isLive = false;
+        _isReconnecting = false;
+      });
       return;
     }
 
@@ -329,31 +368,47 @@ class _BroadcastScreenState extends State<BroadcastScreen>
       return;
     }
 
-    // ── Optional relay check ──────────────────────
+    // ── Fetch dynamic stream token from server ────
     setState(() => _isVerifying = true);
+    String streamKey = 'match_$matchId'; // fallback
     try {
-      final verifyUri = Uri.parse('$_relayBase?match=$matchId&action=status');
-      final response = await http.get(verifyUri).timeout(
-        const Duration(seconds: 5),
+      final tokenUri = Uri.parse(
+        'https://ligapilot.com/stream_token.php',
       );
+      // broadcast_token is the auth credential stored from deep link or known to app
+      final response = await http.post(
+        tokenUri,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'action': 'open',
+          'match_id': int.parse(matchId),
+          'auth_token': 'ligapilot_cam_app', // replaced by real broadcast_token if available
+        }),
+      ).timeout(const Duration(seconds: 8));
+
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final active = data['active'] as bool? ?? false;
-        if (!active && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                '⚠ Partido $matchId no está activo.\nSe iniciará la transmisión de todas formas.',
-                style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+        if (data['ok'] == true) {
+          streamKey = data['stream_key'] as String? ?? streamKey;
+          debugPrint('[LigaPilot] Token OK — key=$streamKey token=${data['stream_token']}');
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  '🔐 Token seguro generado',
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                ),
+                backgroundColor: const Color(0xFF22C55E),
+                duration: const Duration(seconds: 2),
               ),
-              backgroundColor: const Color(0xFFF59E0B),
-              duration: const Duration(seconds: 3),
-            ),
-          );
-          await Future.delayed(const Duration(seconds: 1));
+            );
+          }
+        } else {
+          debugPrint('[LigaPilot] Token server error: ${data['error']} — using fallback key');
         }
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[LigaPilot] Token fetch failed: $e — using fallback key');
     } finally {
       if (mounted) setState(() => _isVerifying = false);
     }
@@ -361,7 +416,7 @@ class _BroadcastScreenState extends State<BroadcastScreen>
     // ── Real RTMP stream start ────────────────────
     try {
       await _liveController.startStreaming(
-        streamKey: 'match_$matchId',
+        streamKey: streamKey,
         url: '$_rtmpBase/',
       );
       // onConnectionSuccess callback above handles state update
@@ -465,6 +520,13 @@ class _BroadcastScreenState extends State<BroadcastScreen>
           ),
           // Rule-of-thirds grid overlay
           CustomPaint(painter: _CameraGridPainter()),
+          // Spirit Level overlay
+          CustomPaint(
+            painter: _SpiritLevelPainter(
+              tiltX: _accelX,
+              isLevel: _isLevel,
+            ),
+          ),
           // LIVE badge top-left when broadcasting
           if (_isLive)
             Positioned(
@@ -940,5 +1002,86 @@ class _CameraGridPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// ─────────────────────────────────────────────
+// Spirit Level painter
+// Shows two thin horizontal guide lines at center + a moving dot.
+// Dot turns emerald green when phone is level (tiltX ≈ 0).
+// ─────────────────────────────────────────────
+class _SpiritLevelPainter extends CustomPainter {
+  final double tiltX;
+  final bool isLevel;
+
+  _SpiritLevelPainter({required this.tiltX, required this.isLevel});
+
+  static const _levelColor   = Color(0xFF10B981); // emerald-500
+  static const _tiltColor    = Color(0xCCFFFFFF); // white 80%
+  static const _lineColor    = Color(0x55FFFFFF); // white 33%
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final cy = size.height / 2;
+
+    // ── Two thin horizontal reference lines ──────────────────
+    final linePaint = Paint()
+      ..color = _lineColor
+      ..strokeWidth = 1.0;
+    const lineHalfWidth = 40.0;
+    const lineGap = 10.0; // gap around center dot
+    // Left line
+    canvas.drawLine(
+      Offset(cx - lineHalfWidth - lineGap, cy),
+      Offset(cx - lineGap, cy),
+      linePaint,
+    );
+    // Right line
+    canvas.drawLine(
+      Offset(cx + lineGap, cy),
+      Offset(cx + lineHalfWidth + lineGap, cy),
+      linePaint,
+    );
+
+    // ── Moving dot: offset by tilt clamped to ±40px ──────────
+    // tiltX range: -9.8 (tilted left) to +9.8 (tilted right)
+    final maxOffset = 40.0;
+    final dotOffsetX = (tiltX / 9.8 * maxOffset).clamp(-maxOffset, maxOffset);
+
+    // Outer ring
+    final ringPaint = Paint()
+      ..color = isLevel ? _levelColor : _tiltColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    canvas.drawCircle(Offset(cx, cy), 9.0, ringPaint);
+
+    // Inner filled dot (moves with tilt)
+    final dotColor = isLevel ? _levelColor : _tiltColor;
+    final dotPaint = Paint()
+      ..color = dotColor.withOpacity(isLevel ? 0.95 : 0.75)
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(Offset(cx + dotOffsetX, cy), 5.0, dotPaint);
+
+    // ── Level achieved: draw subtle glow ring ────────────────
+    if (isLevel) {
+      final glowPaint = Paint()
+        ..color = _levelColor.withOpacity(0.25)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 6.0
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
+      canvas.drawCircle(Offset(cx, cy), 9.0, glowPaint);
+
+      // Short tick marks at dead-center
+      final tickPaint = Paint()
+        ..color = _levelColor
+        ..strokeWidth = 1.5;
+      canvas.drawLine(Offset(cx - 18, cy), Offset(cx - 12, cy), tickPaint);
+      canvas.drawLine(Offset(cx + 12, cy), Offset(cx + 18, cy), tickPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SpiritLevelPainter old) =>
+      old.tiltX != tiltX || old.isLevel != isLevel;
 }
 
